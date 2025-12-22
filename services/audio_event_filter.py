@@ -1,0 +1,1 @@
+def is_event_accepted(x): return True
