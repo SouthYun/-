@@ -1,0 +1,407 @@
+<!-- server/static/dashboard_fixed_v2.html -->
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>DrownI 관제 대시보드</title>
+
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0b1020; color: #f5f5f5; }
+    header { padding: 12px 20px; border-bottom: 1px solid #222; display:flex; justify-content:space-between; align-items:center; background:#11162a; gap:12px; }
+    header h1 { margin:0; font-size:18px; }
+    main { display:grid; grid-template-columns:2fr 1.4fr; grid-template-rows:1fr 1fr; gap:10px; padding:10px; height: calc(100vh - 50px); }
+    .card { background:#151a30; border-radius:10px; padding:10px; display:flex; flex-direction:column; overflow:hidden; }
+    .card-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:13px; color:#ccc; gap:8px; }
+    #map { width:100%; height:100%; border-radius:8px; }
+    #video { width:100%; height:100%; background:#000; border-radius:8px; }
+    .status-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:12px; }
+    .status-item { background:#1b2140; border-radius:8px; padding:8px; }
+    .badge { display:inline-block; padding:2px 6px; border-radius:999px; font-size:11px; border:1px solid #444; }
+    .badge-ok { border-color:#2ecc71; color:#2ecc71; }
+    .badge-warn { border-color:#f39c12; color:#f39c12; }
+    .badge-err { border-color:#e74c3c; color:#e74c3c; }
+
+    pre { margin:0; font-size:11px; white-space:pre-wrap; word-break:break-all; color:#ddd; background:transparent; }
+
+    /* ✅ 버튼 UI */
+    .btn {
+      appearance:none;
+      border: 1px solid #2b335d;
+      background: #11162a;
+      color:#f5f5f5;
+      padding: 8px 10px;
+      border-radius: 10px;
+      font-size: 12px;
+      cursor:pointer;
+      display:inline-flex;
+      align-items:center;
+      gap:8px;
+      transition: 0.15s ease;
+      user-select:none;
+    }
+    .btn:hover { background:#161c35; }
+    .btn:disabled { opacity:0.55; cursor:not-allowed; }
+    .btn-danger { border-color:#5d2b2b; background:#241018; }
+    .btn-danger:hover { background:#2d121d; }
+    .btn-row { display:flex; gap:8px; align-items:center; }
+    .hint { font-size:11px; color:#9aa0b5; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>DrownI 실시간 관제</h1>
+    <span style="color:#aaa;font-size:12px;">음향·TDOA·드론 영상 통합</span>
+  </div>
+
+  <!-- ✅ 헤더 우측 버튼 영역 -->
+  <div class="btn-row">
+    <button id="btn-rtl" class="btn btn-danger" title="드론을 홈포인트로 복귀(RTL)시킵니다.">
+      🏠 RTL 복귀
+    </button>
+    <span id="rtl-status" class="hint">-</span>
+  </div>
+</header>
+
+<main>
+  <!-- 지도 영역 -->
+  <section class="card" style="grid-row:1 / span 2;">
+    <div class="card-header">
+      <span class="title">지도 · 센서 · 신고 위치</span>
+      <span id="map-status" class="badge">대기</span>
+    </div>
+    <div id="map"></div>
+  </section>
+
+  <!-- 드론 영상 -->
+  <section class="card">
+    <div class="card-header">
+      <span class="title">드론 영상</span>
+      <span id="video-status" class="badge">대기</span>
+    </div>
+    <img id="video"/>
+  </section>
+
+  <!-- 이벤트 상태 -->
+  <section class="card">
+    <div class="card-header">
+      <span class="title">이벤트 상태</span>
+      <span id="last-update" style="font-size:11px;color:#777;">-</span>
+    </div>
+
+    <div class="status-grid">
+      <div class="status-item"><div>최신 위치</div><div id="loc-info">-</div></div>
+      <div class="status-item"><div>드론 미션</div><div id="mission-info">-</div></div>
+      <div class="status-item"><div>YOLO</div><div id="yolo-info">-</div></div>
+      <div class="status-item"><div>디버그</div><div id="debug-info">-</div></div>
+    </div>
+
+    <pre id="raw-json">{}</pre>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+  const API_BASE = window.location.origin;
+
+  const videoEl = document.getElementById('video');
+  videoEl.src = `${API_BASE}/video/mjpeg`;
+
+  // ================================
+  // ✅ 추가: 최신 미션 ID 캐시( RTL 요청에 사용 )
+  // ================================
+  let __latestMissionId = null;
+
+  // ================================
+  // ★ 센서 고정 좌표
+  // ================================
+  const FIXED_SENSORS = [
+    { id: "A", lat: 37.560689, lon: 127.210650 },
+    { id: "B", lat: 37.560803, lon: 127.210609 },
+    { id: "C", lat: 37.560698, lon: 127.210522 }
+  ];
+
+  // 지도 초기화
+  let map = L.map('map').setView([37.5608689, 127.210650], 18);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+  let sensorLayerGroup = L.layerGroup().addTo(map);
+  let helpMarkerLayer = L.layerGroup().addTo(map);
+
+  function setBadge(id, text, cls) {
+    const el = document.getElementById(id);
+    el.textContent = text;
+    el.className = 'badge' + (cls ? (' ' + cls) : '');
+  }
+
+  // ★ 고정 센서를 지도에 표시
+  function drawFixedSensors() {
+    sensorLayerGroup.clearLayers();
+
+    FIXED_SENSORS.forEach(s => {
+      const m = L.circleMarker([s.lat, s.lon], {
+        radius: 7,
+        color: '#4fd1c5',
+        fillColor: '#4fd1c5',
+        fillOpacity: 0.9,
+        weight: 1
+      }).addTo(sensorLayerGroup);
+
+      m.bindPopup(`<b>센서 ${s.id}</b><br/>${s.lat.toFixed(6)}, ${s.lon.toFixed(6)}`);
+    });
+  }
+  drawFixedSensors();
+
+  function zoomToSensorArea() {
+    const bounds = FIXED_SENSORS.map(s => [s.lat, s.lon]);
+    map.fitBounds(bounds, { padding: [50, 50] });
+  }
+  zoomToSensorArea();
+
+  // ==========================================================
+  // ✅ 추가(수정): "점이 안 움직이는 것처럼 보이는" 문제 방지용
+  // - fitBounds를 매번 하지 않고, 처음 1회만 자동 맞춤
+  // - 좌표가 실제로 변하는지 Δ(m)로 표시
+  // ==========================================================
+  let __didFitOnce = false;
+  let __lastPos = null;
+
+  // ★ 신고(TDOA/미션) 위치 업데이트
+  // ✅ 로직:
+  //   - runtime(lat/lon) -> db(lat/lon) -> mission(lat/lon) 순서로 선택
+  //   - 미션이 한 번 생성되더라도 빨간점이 "미션 좌표 고정"되지 않게 함
+  function updateTDOA(data) {
+    helpMarkerLayer.clearLayers();
+
+    let t = null;
+    let source = null;
+
+    // 1) runtime
+    const rt = data.latest_location_runtime;
+    if (rt && rt.lat !== undefined && rt.lon !== undefined) {
+      t = rt;
+      source = "runtime";
+    }
+
+    // 2) db
+    if (!t) {
+      const dbt = data.latest_location;
+      if (dbt && dbt.lat !== undefined && dbt.lon !== undefined) {
+        t = dbt;
+        source = "db";
+      }
+    }
+
+    // 3) mission (fallback)
+    if (!t) {
+      const m = data.latest_mission;
+      if (m && m.lat !== undefined && m.lon !== undefined) {
+        t = { lat: m.lat, lon: m.lon, residual_m: null, alt: m.alt };
+        source = "mission";
+      }
+    }
+
+    if (!t || t.lat === undefined || t.lon === undefined) {
+      setBadge('map-status', '위치 없음', 'badge-warn');
+      document.getElementById('loc-info').textContent = '-';
+      return;
+    }
+
+    const lat = Number(t.lat);
+    const lon = Number(t.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      setBadge('map-status', '좌표 오류', 'badge-err');
+      document.getElementById('loc-info').textContent = `lat=${t.lat}, lon=${t.lon}`;
+      return;
+    }
+
+    const r = (t.residual_m !== undefined && t.residual_m !== null) ? Number(t.residual_m) : null;
+
+    // ✅ 이동거리(미터) 디버그
+    let moveM = 0;
+    if (__lastPos) {
+      const dLat = (lat - __lastPos.lat) * 111320;
+      const dLon = (lon - __lastPos.lon) * 111320 * Math.cos(lat * Math.PI / 180);
+      moveM = Math.sqrt(dLat*dLat + dLon*dLon);
+    }
+    __lastPos = { lat, lon };
+
+    const marker = L.circleMarker([lat, lon], {
+      radius: 10,
+      color: '#ff4b5c',
+      fillColor: '#ff4b5c',
+      fillOpacity: 0.9,
+      weight: 1.2
+    }).addTo(helpMarkerLayer);
+
+    const m = data.latest_mission;
+    marker.bindPopup(
+      `<b>표시 위치 (${source || 'unknown'})</b><br/>` +
+      `위도: ${lat.toFixed(8)}<br/>경도: ${lon.toFixed(8)}` +
+      (Number.isFinite(r) ? `<br/>잔차: ${r.toFixed(2)} m` : '') +
+      `<br/>이동: Δ ${moveM.toFixed(2)} m` +
+      (source === "mission" && m && m.id !== undefined ? `<br/>미션 id: ${m.id}` : '')
+    );
+
+    if (source === "mission") setBadge('map-status', '미션좌표', 'badge-ok');
+    else if (source === "db") setBadge('map-status', 'DB좌표', 'badge-ok');
+    else if (source === "runtime") setBadge('map-status', '런타임좌표', 'badge-ok');
+    else setBadge('map-status', '정상', 'badge-ok');
+
+    document.getElementById('loc-info').textContent =
+      `${lat.toFixed(8)}, ${lon.toFixed(8)} (src=${source || '-'}${Number.isFinite(r) ? `, res=${r.toFixed(2)}` : ''}, Δ=${moveM.toFixed(2)}m)`;
+
+    // ✅ (중요) 매번 fitBounds 하지 말고 처음 1번만!
+    if (!__didFitOnce) {
+      const b = L.latLngBounds(FIXED_SENSORS.map(s => [s.lat, s.lon]));
+      b.extend([lat, lon]);
+      map.fitBounds(b, { padding: [60, 60] });
+      __didFitOnce = true;
+    }
+  }
+
+  // ======================
+  // ✅ RTL 버튼 동작
+  // ======================
+  const btnRTL = document.getElementById('btn-rtl');
+  const rtlStatus = document.getElementById('rtl-status');
+  let rtlInFlight = false;
+
+  async function postJSON(url, payload, timeoutMs = 6000) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+        signal: ctrl.signal
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch (e) {}
+      return { ok: res.ok, status: res.status, text, json: data };
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  async function requestRTL() {
+    if (rtlInFlight) return;
+    rtlInFlight = true;
+    btnRTL.disabled = true;
+
+    // ✅ 핵심: /mission/rtl 은 mission_id 필수
+    if (!Number.isInteger(__latestMissionId)) {
+      rtlStatus.textContent = 'RTL 실패: mission_id 없음 (먼저 미션 생성 필요)';
+      rtlInFlight = false;
+      btnRTL.disabled = false;
+      return;
+    }
+
+    rtlStatus.textContent = `RTL 요청 중... (mission_id=${__latestMissionId})`;
+
+    const candidates = [
+      `${API_BASE}/mission/rtl`,
+      `${API_BASE}/mission/return_home`,
+      `${API_BASE}/mission/go_home`
+    ];
+
+    let lastErr = null;
+
+    for (const url of candidates) {
+      try {
+        // ✅ /mission/rtl 은 mission_id로, 나머지는 그냥 fallback(없으면 404 정상)
+        const payload =
+          url.endsWith('/mission/rtl')
+            ? { mission_id: __latestMissionId }
+            : {};
+
+        const r = await postJSON(url, payload, 8000);
+
+        if (r.ok) {
+          rtlStatus.textContent = `RTL 요청 성공 (${url.replace(API_BASE,'')}, mission_id=${__latestMissionId})`;
+          rtlInFlight = false;
+          btnRTL.disabled = false;
+          return;
+        } else {
+          lastErr = `HTTP ${r.status} @ ${url.replace(API_BASE,'')} :: ${r.text}`;
+        }
+      } catch (e) {
+        lastErr = `ERR ${String(e)} @ ${url.replace(API_BASE,'')}`;
+      }
+    }
+
+    rtlStatus.textContent = `RTL 실패: ${lastErr || 'unknown'}`;
+    rtlInFlight = false;
+    btnRTL.disabled = false;
+  }
+
+  btnRTL.addEventListener('click', () => {
+    const ok = confirm('정말 드론을 홈포인트로 복귀(RTL)시킬까요?');
+    if (!ok) return;
+    requestRTL();
+  });
+
+  // ======================
+  // ★ /dashboard/state 연동
+  // ======================
+  async function refreshAll() {
+    try {
+      const res = await fetch(`${API_BASE}/dashboard/state`);
+      if (!res.ok) {
+        document.getElementById('debug-info').textContent = `dashboard/state http ${res.status}`;
+        return;
+      }
+
+      const data = await res.json();
+      document.getElementById('raw-json').textContent =
+        JSON.stringify(data, null, 2);
+
+      updateTDOA(data);
+
+      const mission = data.latest_mission;
+
+      // ✅ 추가: 최신 미션 id 캐시
+      // ✅ mission.id가 "12" 같은 문자열로 올 수 있으니 Number()로 강제 변환
+    __latestMissionId = (mission && mission.id != null && Number.isFinite(Number(mission.id)))
+      ? Number(mission.id)
+      : null;
+
+
+      document.getElementById('mission-info').textContent =
+        mission ? `id=${mission.id} ${mission.status||''}` : '-';
+
+      const det = data.latest_detection || data.latest_det || data.latest_yolo;
+      document.getElementById('yolo-info').textContent =
+        det ? `${det.object_type || det.cls || 'det'} (${Number(det.confidence||0).toFixed(2)})` : '-';
+
+      document.getElementById('last-update').textContent =
+        '업데이트: ' + new Date().toLocaleTimeString();
+
+      const rt = data.latest_location_runtime;
+      document.getElementById('debug-info').textContent =
+        rt ? `runtime_fix age=${Math.max(0, (Date.now()/1000 - (rt.timestamp||0))).toFixed(1)}s`
+           : 'runtime_fix none';
+
+    } catch (err) {
+      console.error(err);
+      document.getElementById('debug-info').textContent = 'refresh error: ' + String(err);
+    }
+  }
+
+  refreshAll();
+  setInterval(refreshAll, 3000);
+</script>
+
+</body>
+</html>
