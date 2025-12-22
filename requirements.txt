@@ -1,0 +1,27 @@
+# --- FastAPI Core ---
+fastapi==0.115.4
+uvicorn[standard]==0.32.0
+pydantic==2.9.2
+python-multipart==0.0.6   # 파일 업로드(FormData) 필수
+requests==2.32.3
+
+# --- Database ---
+SQLAlchemy==2.0.35
+python-dotenv==1.0.1
+
+# --- Audio Processing ---
+numpy==1.26.4             # librosa와 tf-lite에서 요구
+librosa==0.10.2           # WAV/PCM 로딩, 리샘플링
+soundfile==0.12.1         # librosa가 내부적으로 사용
+
+# --- TFLite Model Inference ---
+tensorflow        # (WSL/CPU 기반에서 사용 가능)
+# Jetson에서는 아래로 교체
+# tflite-runtime==2.14.0
+
+# --- Websocket (서버용은 FastAPI/Starlette 기본 포함) ---
+# 클라이언트 측(Python) 테스트용
+websockets==12.0
+
+# --- 기타 유틸 ---
+aiofiles==23.2.1          # async 파일 처리(FastAPI static 등)
